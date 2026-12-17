@@ -1,80 +1,59 @@
-name: Build Turnip SD888 Gaming (Adreno 660)
+name: Build Turnip SD888 (Adreno 660)
 
 permissions:
   contents: write
 
 on:
   workflow_dispatch:
-    inputs:
-      mesa_repo:
-        description: 'URL Repo Mesa (default: Mesa resmi, bisa diganti fork komunitas)'
-        required: false
-        default: 'https://gitlab.freedesktop.org/mesa/mesa.git'
-      mesa_branch:
-        description: 'Branch Mesa (dipakai jika mesa_commit dikosongkan)'
-        required: false
-        default: 'main'
-      mesa_commit:
-        description: 'Kode Commit Mesa spesifik (opsional, isi jika pakai patch yang terikat commit tertentu)'
-        required: false
-        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Ambil isi repository (termasuk folder patches jika ada)
-        uses: actions/checkout@v4
-
-      - name: Install paket yang dibutuhkan
+      - name: Install dependensi build
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ccache ninja-build python3-pip python3-mako python3-yaml \
-            python3-packaging glslang-tools bison flex patchelf zip unzip \
-            pkg-config cmake binutils
+            ninja-build python3-pip python3-mako python3-yaml python3-packaging \
+            glslang-tools bison flex patchelf zip pkg-config
           pip3 install --break-system-packages --upgrade meson
 
-      - name: Unduh kode sumber Mesa
+      - name: Unduh Mesa & tanam patch gaming Turnip
         run: |
-          if [ -n "${{ inputs.mesa_commit }}" ]; then
-            echo "Mengunci sumber Mesa ke commit: ${{ inputs.mesa_commit }}"
-            git clone --filter=blob:none --no-checkout "${{ inputs.mesa_repo }}" mesa \
-              || git clone "${{ inputs.mesa_repo }}" mesa
-            cd mesa
-            git checkout "${{ inputs.mesa_commit }}"
-          else
-            git clone --depth=1 --branch "${{ inputs.mesa_branch }}" \
-              "${{ inputs.mesa_repo }}" mesa
-          fi
+          git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          python3 - <<'PY'
+          import pathlib, re
+          for p in pathlib.Path("mesa/src/freedreno/vulkan").glob("*.c*"):
+              txt = p.read_text(errors="ignore")
+              m = re.search(r'"noconform"\s*,\s*(\w+)', txt)
+              if m and "parse_debug_string" in txt and "tu_debug_options" in txt:
+                  new_txt, n = re.subn(
+                      r'(parse_debug_string\([^;]{1,120}tu_debug_options\))',
+                      rf'(\1 | {m.group(1)})',
+                      txt, count=1
+                  )
+                  if n:
+                      p.write_text(new_txt)
+                      print(f"Patch aktif: {p} -> default {m.group(1)}")
+                      break
+          PY
 
-      - name: Terapkan custom patch gaming (jika ada di folder patches/)
+      - name: Compile Turnip khusus Snapdragon 888 (Adreno 660)
         run: |
-          if [ -d "patches" ] && compgen -G "patches/*.patch" > /dev/null; then
-            cd mesa
-            for p in ../patches/*.patch; do
-              echo "Menerapkan patch: $p"
-              git apply --ignore-whitespace "$p"
-            done
-          else
-            echo "Tidak ada file .patch kustom di folder patches/, lanjut compile."
-          fi
-
-      - name: Siapkan konfigurasi cross-compile gaming Snapdragon 888
-        run: |
-          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
-          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYS="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/31"
 
           cat <<EOF > android-aarch64.txt
           [binaries]
-          ar = '$TOOLCHAIN/llvm-ar'
-          c = ['ccache', '$TOOLCHAIN/aarch64-linux-android31-clang']
-          cpp = ['ccache', '$TOOLCHAIN/aarch64-linux-android31-clang++']
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android31-clang'
+          cpp = '$BIN/aarch64-linux-android31-clang++'
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = '$TOOLCHAIN/llvm-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/31', '/usr/bin/pkg-config']
+          strip = '$BIN/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$SYS', '/usr/bin/pkg-config']
 
           [built-in options]
           c_args = ['-O3', '-march=armv8.2-a+dotprod+fp16+rcpc', '-mtune=cortex-x1', '-fomit-frame-pointer', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
@@ -89,83 +68,49 @@ jobs:
           endian = 'little'
           EOF
 
-      - name: Compile Driver Turnip (Freedreno Vulkan)
-        run: |
           cd mesa
-          meson setup build-android \
-            --cross-file ../android-aarch64.txt \
-            -Dbuildtype=release \
-            -Db_lto=false \
-            -Db_ndebug=true \
-            -Dstrip=true \
-            -Dplatforms=android \
-            -Dplatform-sdk-version=31 \
-            -Dandroid-stub=true \
-            -Dandroid-libbacktrace=disabled \
-            -Dgallium-drivers= \
-            -Dvulkan-drivers=freedreno \
-            -Dfreedreno-kmds=kgsl \
-            -Degl=disabled \
-            -Dglx=disabled \
-            -Dopengl=false \
-            -Dgles1=disabled \
-            -Dgles2=disabled \
-            -Dllvm=disabled
+          meson setup build-android --cross-file ../android-aarch64.txt \
+            -Dbuildtype=release -Db_lto=false -Db_ndebug=true -Dstrip=true \
+            -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
+            -Degl=disabled -Dglx=disabled -Dopengl=false \
+            -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled
           ninja -C build-android src/freedreno/vulkan/libvulkan_freedreno.so
 
-      - name: Bungkus ke format Adrenotools ZIP
+      - name: Bungkus Adrenotools ZIP & rilis ke Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          COMMIT=$(git -C mesa rev-parse --short HEAD)
+          TAG="turnip-sd888-${COMMIT}-r${{ github.run_number }}"
+          ZIP="Turnip_SD888_A660_${COMMIT}_r${{ github.run_number }}.zip"
+
           mkdir -p package
-          MESA_COMMIT=$(git -C mesa rev-parse --short HEAD)
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.ad06xx.so
           patchelf --set-soname vulkan.ad06xx.so package/vulkan.ad06xx.so
-
-          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
-          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded package/vulkan.ad06xx.so
-
-          echo "Cek dependensi library Android:"
-          readelf -d package/vulkan.ad06xx.so | grep NEEDED || true
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded package/vulkan.ad06xx.so
 
           cat <<EOF > package/meta.json
           {
             "schemaVersion": 1,
-            "name": "Turnip SD888 Gaming",
-            "description": "Custom Mesa Turnip (${MESA_COMMIT}) optimized for Snapdragon 888 (Cortex-X1 / Adreno 660)",
+            "name": "Turnip SD888 Peanuts",
+            "description": "Custom Mesa Turnip (${COMMIT}, auto-noconform) untuk Snapdragon 888 / Adreno 660",
             "author": "Custom Build",
             "packageVersion": "1",
             "vendor": "Mesa",
-            "driverVersion": "Turnip-SD888-${MESA_COMMIT}",
+            "driverVersion": "Turnip-SD888-${COMMIT}",
             "minApi": 31,
             "libraryName": "vulkan.ad06xx.so"
           }
           EOF
 
-          cd package
-          zip -9 ../Turnip_SD888_A660_Gaming.zip meta.json vulkan.ad06xx.so
+          (cd package && zip -9 "../$ZIP" meta.json vulkan.ad06xx.so)
 
-      - name: Terbitkan langsung ke GitHub Pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          MESA_COMMIT=$(git -C mesa rev-parse --short HEAD)
-          TAG="turnip-sd888-${MESA_COMMIT}-r${{ github.run_number }}"
-          ZIP_NAME="Turnip_SD888_A660_${MESA_COMMIT}_r${{ github.run_number }}.zip"
-          cp Turnip_SD888_A660_Gaming.zip "$ZIP_NAME"
-
-          PATCH_COUNT=$(ls patches/*.patch 2>/dev/null | wc -l || echo 0)
-
-          cat <<EOF > release_notes.md
-          Custom Mesa Turnip untuk **Snapdragon 888 (Cortex-X1 / Adreno 660)**.
-
-          - **Sumber Mesa:** ${{ inputs.mesa_repo }} (commit ${MESA_COMMIT})
-          - **Custom Patch Terpasang:** ${PATCH_COUNT} file
-          - **Optimasi:** -O3, armv8.2-a+dotprod+fp16+rcpc, cortex-x1, ndebug=true, static-libstdc++
-          - **Kompatibilitas:** Android 12+ (API 31), KGSL, format Adrenotools — langsung pasang di Peanuts Native tanpa diekstrak.
-          EOF
-
-          gh release create "$TAG" "$ZIP_NAME" \
+          gh release create "$TAG" "$ZIP" \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "Turnip SD888 Gaming (${MESA_COMMIT} #${{ github.run_number }})" \
-            --notes-file release_notes.md
+            --title "Turnip SD888 Adreno 660 (${COMMIT} #${{ github.run_number }})" \
+            --notes "Custom Mesa Turnip (${COMMIT}) khusus Snapdragon 888 (Cortex-X1 / Adreno 660) & Peanuts Native (API 31, KGSL, auto-noconform, static-libstdc++)."
