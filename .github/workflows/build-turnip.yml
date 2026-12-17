@@ -1,5 +1,8 @@
 name: Build Turnip SD888 Gaming (Adreno 660)
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
     inputs:
@@ -8,9 +11,13 @@ on:
         required: false
         default: 'https://gitlab.freedesktop.org/mesa/mesa.git'
       mesa_branch:
-        description: 'Branch Mesa yang ingin di-compile (default: main)'
+        description: 'Branch Mesa (dipakai jika mesa_commit dikosongkan)'
         required: false
         default: 'main'
+      mesa_commit:
+        description: 'Kode Commit Mesa spesifik (opsional, isi jika pakai patch yang terikat commit tertentu)'
+        required: false
+        default: ''
 
 jobs:
   build:
@@ -31,8 +38,16 @@ jobs:
 
       - name: Unduh kode sumber Mesa
         run: |
-          git clone --depth=1 --branch "${{ inputs.mesa_branch }}" \
-            "${{ inputs.mesa_repo }}" mesa
+          if [ -n "${{ inputs.mesa_commit }}" ]; then
+            echo "Mengunci sumber Mesa ke commit: ${{ inputs.mesa_commit }}"
+            git clone --filter=blob:none --no-checkout "${{ inputs.mesa_repo }}" mesa \
+              || git clone "${{ inputs.mesa_repo }}" mesa
+            cd mesa
+            git checkout "${{ inputs.mesa_commit }}"
+          else
+            git clone --depth=1 --branch "${{ inputs.mesa_branch }}" \
+              "${{ inputs.mesa_repo }}" mesa
+          fi
 
       - name: Terapkan custom patch gaming (jika ada di folder patches/)
         run: |
@@ -128,8 +143,29 @@ jobs:
           cd package
           zip -9 ../Turnip_SD888_A660_Gaming.zip meta.json vulkan.ad06xx.so
 
-      - name: Unggah hasil ZIP agar bisa diunduh
-        uses: actions/upload-artifact@v4
-        with:
-          name: Turnip-SD888-A660-Gaming
-          path: Turnip_SD888_A660_Gaming.zip
+      - name: Terbitkan langsung ke GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          MESA_COMMIT=$(git -C mesa rev-parse --short HEAD)
+          TAG="turnip-sd888-${MESA_COMMIT}-r${{ github.run_number }}"
+          ZIP_NAME="Turnip_SD888_A660_${MESA_COMMIT}_r${{ github.run_number }}.zip"
+          cp Turnip_SD888_A660_Gaming.zip "$ZIP_NAME"
+
+          PATCH_COUNT=$(ls patches/*.patch 2>/dev/null | wc -l || echo 0)
+
+          cat <<EOF > release_notes.md
+          Custom Mesa Turnip untuk **Snapdragon 888 (Cortex-X1 / Adreno 660)**.
+
+          - **Sumber Mesa:** ${{ inputs.mesa_repo }} (commit ${MESA_COMMIT})
+          - **Custom Patch Terpasang:** ${PATCH_COUNT} file
+          - **Optimasi:** -O3, armv8.2-a+dotprod+fp16+rcpc, cortex-x1, ndebug=true, static-libstdc++
+          - **Kompatibilitas:** Android 12+ (API 31), KGSL, format Adrenotools — langsung pasang di Peanuts Native tanpa diekstrak.
+          EOF
+
+          gh release create "$TAG" "$ZIP_NAME" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "Turnip SD888 Gaming (${MESA_COMMIT} #${{ github.run_number }})" \
+            --notes-file release_notes.md
