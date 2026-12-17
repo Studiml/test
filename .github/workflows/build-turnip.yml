@@ -1,4 +1,4 @@
-name: Build Turnip SD888 (Adreno 660)
+name: Build Turnip SD888 Max Speed (LTO)
 
 permissions:
   contents: write
@@ -19,11 +19,23 @@ jobs:
             glslang-tools bison flex patchelf zip pkg-config
           pip3 install --break-system-packages --upgrade meson
 
-      - name: Unduh Mesa & tanam patch gaming Turnip
+      - name: Unduh Mesa, jebol blokir LTO & aktifkan auto-noconform
         run: |
           git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git mesa
           python3 - <<'PY'
           import pathlib, re
+
+          # 1. Netralkan blokir LTO di meson.build jika terpanggil
+          mb = pathlib.Path("mesa/meson.build")
+          mb_txt = mb.read_text(errors="ignore")
+          mb_new = re.sub(
+              r"error\([^\n]*Building Mesa with LTO is not supported[^\n]*\)",
+              "warning('LTO bypass aktif untuk custom build SD888')",
+              mb_txt
+          )
+          mb.write_text(mb_new)
+
+          # 2. Tanam default noconform agar fitur Vulkan emulator langsung terbuka
           for p in pathlib.Path("mesa/src/freedreno/vulkan").glob("*.c*"):
               txt = p.read_text(errors="ignore")
               m = re.search(r'"noconform"\s*,\s*(\w+)', txt)
@@ -39,7 +51,7 @@ jobs:
                       break
           PY
 
-      - name: Compile Turnip khusus Snapdragon 888 (Adreno 660)
+      - name: Compile Turnip Max Speed (Full LTO + Cortex-X1)
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
           BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -56,10 +68,10 @@ jobs:
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$SYS', '/usr/bin/pkg-config']
 
           [built-in options]
-          c_args = ['-O3', '-march=armv8.2-a+dotprod+fp16+rcpc', '-mtune=cortex-x1', '-fomit-frame-pointer', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
-          cpp_args = ['-O3', '-march=armv8.2-a+dotprod+fp16+rcpc', '-mtune=cortex-x1', '-fomit-frame-pointer', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
-          c_link_args = ['-Wl,--gc-sections', '-Wl,-O2']
-          cpp_link_args = ['-static-libstdc++', '-Wl,--gc-sections', '-Wl,-O2']
+          c_args = ['-O3', '-flto=full', '-march=armv8.2-a+dotprod+fp16+rcpc', '-mtune=cortex-x1', '-fomit-frame-pointer', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
+          cpp_args = ['-O3', '-flto=full', '-march=armv8.2-a+dotprod+fp16+rcpc', '-mtune=cortex-x1', '-fomit-frame-pointer', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
+          c_link_args = ['-flto=full', '-Wl,--lto-O3', '-Wl,--gc-sections', '-Wl,-O3']
+          cpp_link_args = ['-static-libstdc++', '-flto=full', '-Wl,--lto-O3', '-Wl,--gc-sections', '-Wl,-O3']
 
           [host_machine]
           system = 'android'
@@ -84,8 +96,8 @@ jobs:
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
           COMMIT=$(git -C mesa rev-parse --short HEAD)
-          TAG="turnip-sd888-${COMMIT}-r${{ github.run_number }}"
-          ZIP="Turnip_SD888_A660_${COMMIT}_r${{ github.run_number }}.zip"
+          TAG="turnip-sd888-lto-${COMMIT}-r${{ github.run_number }}"
+          ZIP="Turnip_SD888_A660_MaxSpeed_LTO_${COMMIT}_r${{ github.run_number }}.zip"
 
           mkdir -p package
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.ad06xx.so
@@ -95,12 +107,12 @@ jobs:
           cat <<EOF > package/meta.json
           {
             "schemaVersion": 1,
-            "name": "Turnip SD888 Peanuts",
-            "description": "Custom Mesa Turnip (${COMMIT}, auto-noconform) untuk Snapdragon 888 / Adreno 660",
+            "name": "Turnip SD888 Max Speed (LTO)",
+            "description": "Custom Mesa Turnip (${COMMIT}) Full LTO + Cortex-X1 + auto-noconform untuk Adreno 660",
             "author": "Custom Build",
             "packageVersion": "1",
             "vendor": "Mesa",
-            "driverVersion": "Turnip-SD888-${COMMIT}",
+            "driverVersion": "Turnip-SD888-LTO-${COMMIT}",
             "minApi": 31,
             "libraryName": "vulkan.ad06xx.so"
           }
@@ -112,5 +124,5 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --prerelease \
-            --title "Turnip SD888 Adreno 660 (${COMMIT} #${{ github.run_number }})" \
-            --notes "Custom Mesa Turnip (${COMMIT}) khusus Snapdragon 888 (Cortex-X1 / Adreno 660) & Peanuts Native (API 31, KGSL, auto-noconform, static-libstdc++)."
+            --title "Turnip SD888 Max Speed LTO (${COMMIT} #${{ github.run_number }})" \
+            --notes "Custom Mesa Turnip (${COMMIT}) Max Speed: Full LTO (-flto=full, --lto-O3), Cortex-X1, auto-noconform, static-libstdc++, khusus Snapdragon 888 / Adreno 660 & Peanuts Native."
