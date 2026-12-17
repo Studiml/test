@@ -1,0 +1,102 @@
+name: Build Turnip SD888 (Adreno 660)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_branch:
+        description: 'Branch Mesa yang ingin di-compile (default: main)'
+        required: false
+        default: 'main'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install paket yang dibutuhkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build python3-pip python3-mako python3-yaml \
+            glslang-tools bison flex patchelf zip unzip pkg-config cmake
+          pip3 install --break-system-packages --upgrade meson
+
+      - name: Unduh kode sumber Mesa
+        run: |
+          git clone --depth=1 --branch "${{ inputs.mesa_branch }}" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+      - name: Siapkan konfigurasi cross-compile Snapdragon 888
+        run: |
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          cat <<EOF > android-aarch64.txt
+          [binaries]
+          ar = '$TOOLCHAIN/llvm-ar'
+          c = ['ccache', '$TOOLCHAIN/aarch64-linux-android31-clang']
+          cpp = ['ccache', '$TOOLCHAIN/aarch64-linux-android31-clang++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$TOOLCHAIN/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/31', '/usr/bin/pkg-config']
+
+          [built-in options]
+          c_args = ['-O3', '-march=armv8.2-a+dotprod+fp16', '-mtune=cortex-x1']
+          cpp_args = ['-O3', '-march=armv8.2-a+dotprod+fp16', '-mtune=cortex-x1']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+
+      - name: Compile Driver Turnip (Freedreno Vulkan)
+        run: |
+          sudo apt-get install -y ccache
+          cd mesa
+          meson setup build-android \
+            --cross-file ../android-aarch64.txt \
+            -Dbuildtype=release \
+            -Db_lto=true \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=31 \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl
+          ninja -C build-android src/freedreno/vulkan/libvulkan_freedreno.so
+
+      - name: Bungkus ke format Adrenotools ZIP
+        run: |
+          mkdir -p package
+          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.ad06xx.so
+          patchelf --set-soname vulkan.ad06xx.so package/vulkan.ad06xx.so
+
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" package/vulkan.ad06xx.so
+
+          cat <<EOF > package/meta.json
+          {
+            "schemaVersion": 1,
+            "name": "Turnip SD888 Custom",
+            "description": "Custom Mesa Turnip tuned for Snapdragon 888 (Cortex-X1 / Adreno 660)",
+            "author": "Custom Build",
+            "packageVersion": "1",
+            "vendor": "Mesa",
+            "driverVersion": "Turnip-SD888",
+            "minApi": 31,
+            "libraryName": "vulkan.ad06xx.so"
+          }
+          EOF
+
+          cd package
+          zip -9 ../Turnip_SD888_A660.zip meta.json vulkan.ad06xx.so
+
+      - name: Unggah hasil ZIP agar bisa diunduh
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-SD888-A660
+          path: Turnip_SD888_A660.zip
